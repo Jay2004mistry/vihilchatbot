@@ -270,14 +270,14 @@
       "description": "Founder driving company vision and growth strategy."
     },
     {
-      "name": "Manish V. Shah",
+      "name": "Hina M. Shah",
       "position": "CTO",
-      "description": "Leading technology strategy, from automation to advanced analytics and seamless user experiences."
+      "description": "Leading technology strategy, architecture, and engineering excellence across products."
     },
     {
-      "name": "Janvi M Shah",
-      "position": "Sr. Frontend Developer",
-      "description": "Building modern, performant frontend interfaces."
+      "name": "Janvi M. Shah",
+      "position": "Project Manager",
+      "description": "Coordinates delivery, timelines, and client communication across projects."
     },
     {
       "name": "Dhaval B. Prajapati",
@@ -286,18 +286,18 @@
     },
     {
       "name": "Kinjal Patel",
-      "position": "Jr. Frontend Developer",
-      "description": "Frontend development with React and modern web technologies."
+      "position": "Senior Frontend Developer",
+      "description": "Building modern, performant user interfaces with React and related web technologies."
     },
     {
       "name": "Krupal Valand",
-      "position": "Software Developer",
-      "description": "Full-cycle software development across platforms."
+      "position": "Full Stack Developer",
+      "description": "Full-cycle development across frontend, backend, and deployment."
     },
     {
       "name": "Dhruvil Mistry",
-      "position": "FullStack Developer",
-      "description": "End-to-end product development across frontend and backend."
+      "position": "MERN Stack Developer",
+      "description": "MongoDB, Express, React, and Node.js product development."
     },
     {
       "name": "Hetvi Sharma",

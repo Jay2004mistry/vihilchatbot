@@ -394,6 +394,39 @@ def compute_tfidf_score(query, docs):
     scored_docs.sort(key=lambda x: x[0], reverse=True)
     return scored_docs
 
+def keyword_matches_query(q_lower, keyword):
+    """Match keywords without treating substrings in emails as team/CEO intents (e.g. janvishah)."""
+    kw = keyword.lower().strip()
+    if not kw:
+        return False
+    if re.search(r"[\u0A80-\u0AFF\u0900-\u097F]", kw):
+        return kw in q_lower
+    if " " in kw:
+        return kw in q_lower
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", q_lower))
+
+
+def looks_like_user_contact_details(text):
+    """User shared email/phone for a callback — not asking about team/CEO."""
+    q = text.lower()
+    has_email = bool(re.search(r"[\w.+-]+@[\w.-]+\.\w+", text))
+    digits_only = re.sub(r"\D", "", text)
+    has_phone = len(digits_only) >= 10
+    if not (has_email or has_phone):
+        return False
+    if re.search(r"\?", text):
+        return False
+    if re.search(
+        r"\b(what|who|how|why|when|where|ceo|cto|founder|service|services|price|cost|quote)\b",
+        q,
+    ):
+        return False
+    stripped = re.sub(r"[\w.+-]+@[\w.-]+\.\w+", " ", text)
+    stripped = re.sub(r"[\d\s\-+()]+", " ", stripped)
+    remaining = [t for t in clean_and_tokenize(stripped) if len(t) > 1]
+    return has_email or (has_phone and len(remaining) <= 2)
+
+
 def preprocess_multilingual_query(query):
     """
     Translates or maps non-English, Hindi, and Gujarati keywords/queries into standard English concepts
@@ -423,7 +456,7 @@ def preprocess_multilingual_query(query):
             "वेबसाइट", "વેબસાઈટ", "वेब", "વેબ", "website", "site", "page", "nextjs", "react"
         ],
         # Team / Owner / CEO concepts
-        "team member staff employee ceo cto owner founder boss bharat manish": [
+        "team member staff employee ceo cto owner founder boss bharat hina": [
             "टीम", "ટીમ", "ceo", "cto", "owner", "founder", "boss", "member", "staff", "employee", 
             "માલિક", "ભરત", "भरत", "મનીષ", "मनीष", "જેય", "जय"
         ],
@@ -477,14 +510,14 @@ def preprocess_multilingual_query(query):
     expanded_terms = []
     for concept, keywords in translation_maps.items():
         for keyword in keywords:
-            if keyword in q_lower:
+            if keyword_matches_query(q_lower, keyword):
                 expanded_terms.append(concept)
                 break
                 
     # 2. English synonyms expansion for common questions
     synonyms = {
         "location address office nadiad gujarat india": ["where", "location", "address", "office", "city", "nadiad", "gujarat", "india", "place", "map", "situated", "located"],
-        "ceo cto owner founder bharat manish": ["ceo", "cto", "owner", "founder", "head", "boss", "runs", "manage", "bharat", "manish", "desai", "shah"],
+        "ceo cto owner founder bharat hina": ["ceo", "cto", "owner", "founder", "head", "boss", "runs", "manage", "bharat", "hina", "desai"],
         "team member staff developers engineers": ["who works", "member", "staff", "employees", "team", "people", "developers", "engineers"],
         "contact email phone call mobile number support social": ["email", "phone", "call", "mobile", "number", "reach", "support", "talk to", "contact", "linkedin", "instagram", "facebook", "social", "book"],
         "service services capabilities workflow solutions": ["services", "capabilities", "what we do", "build", "develop", "create", "offering", "solutions"],
@@ -496,14 +529,14 @@ def preprocess_multilingual_query(query):
     }
     
     for concept, keywords in synonyms.items():
-        if any(w in q_lower for w in keywords):
+        if any(keyword_matches_query(q_lower, w) for w in keywords):
             expanded_terms.append(concept)
             
     # 3. Spelling correction and expansion for team members' names to handle typos/variations (supports English, Gujarati, and Hindi)
     team_names_map = [
         (["hetvi", "shama", "sarma", "sharma", "હેત્વી", "હેતવી", "હતવી", "हेतवी", "हत्वी", "શર્મા", "શરમા", "शर्मा", "शमा"], "hetvi sharma"),
-        (["manish", "manis", "મનીષ", "મનીસ", "मनीष", "मनिष", "શાહ", "शाह"], "manish shah"),
-        (["janvi", "janavi", "જાનવી", "જાનવિ", "जानवी", "जानवि", "શાહ", "शाह"], "janvi shah"),
+        (["hina", "હિના", "हिना", "hina m", "hina shah"], "hina m shah"),
+        (["janvi", "janavi", "જાનવી", "જાનવિ", "जानवी", "जानवि", "janvi shah"], "janvi m shah"),
         (["dhaval", "dhavel", "ધવલ", "ધવેલ", "धवल", "प्रजापति", "પ્રાજપતિ", "પ્રજાપતિ"], "dhaval prajapati"),
         (["kinjal", "kinjel", "કિંજલ", "કિંજેલ", "किंजल", "પટેલ", "पटेल"], "kinjal patel"),
         (["krupal", "krupel", "કૃપાલ", "કૃપેલ", "कृपाल", "વલાંદ", "વાલાંદ", "वलांद", "वोलंद"], "krupal valand"),
@@ -563,6 +596,114 @@ def translate_to_target_lang(text, target_lang):
         print(f"Translation failed: {e}", file=sys.stderr)
         return text
 
+def wants_company_overview(query_clean, tokens):
+    """User asks about the company (incl. typos like 'thse company')."""
+    if not re.search(r"\bcompan", query_clean):
+        return False
+    if any(p in query_clean for p in ("tell me about", "about the company", "about this company", "about thse")):
+        return True
+    hints = (
+        "tell",
+        "about",
+        "what",
+        "who",
+        "something",
+        "info",
+        "describe",
+        "know",
+        "thse",
+        "these",
+        "this",
+        "your",
+    )
+    return any(h in tokens for h in hints)
+
+
+def wants_team_overview(query_clean, tokens):
+    if not re.search(r"\bteam\b", query_clean):
+        return False
+    if re.search(r"\b(contact|call|email|reach|phone)\b", query_clean) and not re.search(
+        r"\b(about|tell|who|members|people|staff)\b", query_clean
+    ):
+        return False
+    team_phrases = (
+        "tell me about team",
+        "about the team",
+        "about your team",
+        "about our team",
+        "team members",
+        "meet the team",
+        "who works at",
+        "who works in",
+        "who is in your team",
+        "who is on your team",
+    )
+    if any(p in query_clean for p in team_phrases):
+        return True
+    hints = ("tell", "about", "who", "members", "people", "staff", "works", "meet")
+    return any(h in tokens for h in hints)
+
+
+def team_overview_from_kb(kb):
+    team_list = kb.get("team", [])
+    if isinstance(team_list, dict):
+        team_list = team_list.get("teammembers", [])
+    if not team_list:
+        return "Team profiles are not available in the cache right now. Contact us at vihil3010@gmail.com."
+
+    lines = [
+        "**Vihil InfoTech — Our team**",
+        "",
+        "Engineers, designers, and specialists building web, mobile, and AI products:",
+        "",
+    ]
+    for m in team_list:
+        name = m.get("name", "").strip()
+        pos = m.get("position", "").strip()
+        desc = m.get("desc", m.get("description", "")).strip()
+        if desc and "from automation to advanced" in desc.lower():
+            desc = ""
+        line = f"- **{name}** — *{pos}*"
+        if desc:
+            line += f" — {desc}"
+        lines.append(line)
+    lines.append("")
+    lines.append("Ask about anyone by **name** if you want more detail.")
+    return "\n".join(lines)
+
+
+def structured_intent_answer(query, kb):
+    query_clean = query.lower().strip()
+    tokens = clean_and_tokenize(query)
+    if wants_team_overview(query_clean, tokens):
+        return team_overview_from_kb(kb)
+    if wants_company_overview(query_clean, tokens):
+        return company_overview_from_kb(kb)
+    return None
+
+
+def company_overview_from_kb(kb):
+    c = kb.get("company", {})
+    contact = c.get("contact", {})
+    about = c.get("about", {})
+    hero = c.get("hero", {})
+    body = (
+        about.get("headline")
+        or about.get("who_we_are")
+        or hero.get("description")
+        or "Vihil InfoTech builds web, mobile, AI, and cloud products for businesses."
+    )
+    return (
+        f"**{c.get('name', 'Vihil InfoTech')}** ({c.get('legal_name', 'Vihil Infotech Private Limited')})\n\n"
+        f"*{c.get('tagline', 'Build faster with a dependable tech partner.')}*\n\n"
+        f"{body}\n\n"
+        "**What we do:** Web & mobile apps, AI/ML integration, cloud, cybersecurity, SEO, desktop apps.\n"
+        f"**Contact:** {contact.get('email', 'vihil3010@gmail.com')} | "
+        f"{contact.get('phone', '+91 7016421339')}\n"
+        f"**Office:** {contact.get('address', 'Nadiad, Gujarat, India')}"
+    )
+
+
 def fallback_qa(query, kb, lang_pref=None):
     """
     Advanced offline QA search engine.
@@ -573,6 +714,16 @@ def fallback_qa(query, kb, lang_pref=None):
         return "I am sorry, but the knowledge base is currently empty. Please trigger a crawl first using /sync."
         
     query_clean = query.lower().strip()
+
+    if looks_like_user_contact_details(query):
+        return (
+            "Thanks for sharing your contact details — our team will get back to you soon.\n\n"
+            "Meanwhile, what can we help you with? (e.g. web app, mobile app, AI/chatbot, or a project quote.)"
+        )
+
+    structured = structured_intent_answer(query, kb)
+    if structured:
+        return structured
     
     # Precise high-fidelity conversational routing to prevent unrelated vector matches
     # 1. Greetings
@@ -601,7 +752,21 @@ def fallback_qa(query, kb, lang_pref=None):
     # 6. Goodbye / Farewell
     goodbye_patterns = [
         r'\bbye\b', r'\bgoodbye\b', r'\bsee\s+you\b', r'\btalk\s+to\s+you\s+later\b',
-        r'\bexit\b', r'\bquit\b'
+        r'\bexit\b', r'\bquit\b', r'\bgood\s+night\b', r'\btake\s+care\b',
+    ]
+    # 7. Short acknowledgments (ok, cool, got it — not business questions)
+    ack_patterns = [
+        r'^\s*ok\s*[!.]*\s*$',
+        r'^\s*okay\s*[!.]*\s*$',
+        r'^\s*o+k+\s*[!.]*\s*$',
+        r'^\s*k+\s*[!.]*\s*$',
+        r'^\s*(cool|fine|sure|alright|yep|yeah|yes|nice|great|perfect|understood|thanks)\s*[!.]*\s*$',
+        r'^\s*got\s+it\s*[!.]*\s*$',
+        r'^\s*sounds\s+good\s*[!.]*\s*$',
+        r'^\s*all\s+good\s*[!.]*\s*$',
+        r'^\s*no\s+problem\s*[!.]*\s*$',
+        r'^\s*thats\s+fine\s*[!.]*\s*$',
+        r"^\s*that'?s\s+ok(ay)?\s*[!.]*\s*$",
     ]
 
     # Handle language-specific offline responses
@@ -624,7 +789,9 @@ def fallback_qa(query, kb, lang_pref=None):
         if any(re.search(pat, query_clean) for pat in thanks_patterns):
             return "તમારો ખૂબ ખૂબ આભાર! જો બીજો કોઈ પ્રશ્ન હોય તો જરૂર જણાવજો."
         if any(re.search(pat, query_clean) for pat in goodbye_patterns):
-            return "આવજો! વાત કરવા બદલ ખુબ ખુબ આભાર. તમારો દિવસ શુભ રહે!"
+            return "આવજો! તમારા સમય માટે આભાર — જ્યારે પણ ડિજિટલ પ્રોજેક્ટની જરૂર હોય, અમે અહીં છીએ. સુખી રહો!"
+        if any(re.search(pat, query_clean) for pat in ack_patterns):
+            return "સારું! બીજું કંઈ જાણવું હોય — સેવાઓ, ટીમ કે સંપર્ક — તો પૂછો."
 
     elif lang_pref == "hi":
         if any(re.search(pat, query_clean) for pat in greeting_patterns):
@@ -645,7 +812,9 @@ def fallback_qa(query, kb, lang_pref=None):
         if any(re.search(pat, query_clean) for pat in thanks_patterns):
             return "आपका बहुत-बहुत धन्यवाद! अगर कोई और सवाल हो तो जरूर बताएं।"
         if any(re.search(pat, query_clean) for pat in goodbye_patterns):
-            return "अलविदा! बात करने के लिए धन्यवाद। आपका दिन शुभ हो!"
+            return "अलविदा! बात करके अच्छा लगा — जब भी प्रोजेक्ट की ज़रूरत हो, हम यहाँ हैं। ख्याल रखिए!"
+        if any(re.search(pat, query_clean) for pat in ack_patterns):
+            return "ठीक है! और कुछ पूछना हो — सेवाएँ, टीम या संपर्क — तो बताइए।"
 
     # Default English responses
     # 1. Greetings
@@ -678,7 +847,17 @@ def fallback_qa(query, kb, lang_pref=None):
 
     # 6. Goodbye / Farewell
     if any(re.search(pat, query_clean) for pat in goodbye_patterns):
-        return "Goodbye! Thank you for chatting. We hope to collaborate on your next big digital idea soon! Have an amazing day!"
+        return (
+            "Bye for now — it was lovely chatting with you! "
+            "Whenever you're ready to build web, mobile, or AI products together, we're here. Take care!"
+        )
+
+    # 7. Acknowledgments
+    if any(re.search(pat, query_clean) for pat in ack_patterns):
+        return (
+            "Okay! Glad that helped. Anything else you'd like to know — "
+            "our services, team, process, or how to get in touch?"
+        )
 
     # Precise high-importance triggers to override vector searches if needed with word boundaries
     ceo_patterns = [r'\bceo\b', r'\bfounder\b', r'\bhead\b', r'\bwho\s+runs\b', r'\bleader\b']
@@ -698,7 +877,8 @@ def fallback_qa(query, kb, lang_pref=None):
         "contact", "phone", "email", "address", "location", "office", "nadiad", "gujarat", "india",
         "service", "services", "web", "mobile", "app", "application", "desktop", "pwa", "chatbot",
         "development", "seo", "marketing", "security", "big data", "data", "cyber", "work",
-        "team", "member", "ceo", "cto", "pm", "developer", "engineer", "designer", "bharat", "manish", "jay",
+        "team", "member", "ceo", "cto", "pm", "developer", "engineer", "designer", "bharat", "hina", "jay",
+        "manager", "mern", "stack",
         "hetvi", "shama", "sharma", "janvi", "dhaval", "prajapati", "kinjal", "krupal", "valand", "dhruvil", "mistry", "desai",
         "કૃપાલ", "હેત્વી", "શર્મા", "મનીષ", "જાનવી", "ભરત", "ધવલ", "કિંજલ", "ધ્રુવિલ", "કૃપેલ", "વાલાંદ",
         "કોણ", "છે", "કૌન", "હૈ",
@@ -723,9 +903,11 @@ def fallback_qa(query, kb, lang_pref=None):
     company_intent_phrases = (
         "this company",
         "these company",
+        "thse company",
         "your company",
         "about company",
         "about the company",
+        "about thse",
         "about vihil",
         "tell me about",
         "who are you",
@@ -755,6 +937,9 @@ def fallback_qa(query, kb, lang_pref=None):
             "3. **Contact us directly**: Feel free to reach out to our team at vihil3010@gmail.com or call +91 7016421339. We'd love to help you build your digital vision!"
         )
 
+    if wants_company_overview(query_clean, original_tokens):
+        return company_overview_from_kb(kb)
+
     index = build_search_index(kb)
     results = compute_tfidf_score(expanded_query, index)
     
@@ -762,6 +947,9 @@ def fallback_qa(query, kb, lang_pref=None):
     if results and results[0][0] > 0.35:
         best_score, best_doc = results[0]
         return best_doc["answer"]
+
+    if wants_company_overview(query_clean, original_tokens):
+        return company_overview_from_kb(kb)
         
     return (
         "I am Vihil InfoTech's AI Assistant. I operate on a local cached knowledge base facts when the Live API is disconnected. "
@@ -929,16 +1117,16 @@ def query_groq_api(query, kb, api_key, stream=False, lang_pref=None):
         "- Response time: Within 24 hours\n\n"
         "- Core Team Members & Roles:\n"
         "  * Bharat Desai: CEO & Founder (driving vision and growth)\n"
-        "  * Manish V. Shah: CTO (leading technology strategy)\n"
+        "  * Hina M. Shah: CTO (leading technology strategy)\n"
+        "  * Janvi M. Shah: Project Manager\n"
         "  * Dhaval B. Prajapati: HR Manager, Networking & QA Manager\n"
-        "  * Janvi M Shah: Sr. Frontend Developer\n"
-        "  * Kinjal Patel: Jr. Frontend Developer\n"
-        "  * Hetvi Sharma: Jr. Frontend Developer (NOT an actress or founder)\n"
-        "  * Krupal Valand: Software Developer (NOT the founder or COO)\n"
-        "  * Dhruvil Mistry: FullStack Developer\n\n"
+        "  * Kinjal Patel: Senior Frontend Developer\n"
+        "  * Krupal Valand: Full Stack Developer (NOT the founder, CEO, or COO)\n"
+        "  * Dhruvil Mistry: MERN Stack Developer\n"
+        "  * Hetvi Sharma: Jr. Frontend Developer (NOT an actress or founder)\n\n"
         "Guidelines:\n"
         "- Be professional, insightful, and warm.\n"
-        "- CRITICAL TEAM MEMBER RULE: Always refer to team members using their exact roles from the provided context. Specifically, Hetvi Sharma is a Junior Frontend Developer and Krupal Valand is a Software Developer. Under no circumstances should you claim they are founders, CEO, COO, or have any other roles. Hetvi Sharma is NOT an actress. If a query has spelling variations or typos of our team members' names (like 'Hetvi Shama' or 'Krupel'), match them to the corresponding team member in the context and answer about them as a Vihil InfoTech team member.\n"
+        "- CRITICAL TEAM MEMBER RULE: Always use exact roles from context. Hetvi Sharma is Jr. Frontend Developer; Krupal Valand is Full Stack Developer. Never assign CEO/CTO/founder to anyone except Bharat Desai (CEO) and Hina M. Shah (CTO). Hetvi Sharma is NOT an actress. Match name typos to the correct team member.\n"
         "- CRITICAL LANGUAGE RULE: You MUST reply in the exact same language the user writes in. If the user asks in English, reply in English. Do NOT default to Hindi just because the company is in India.\n"
         "- ALWAYS format responses clearly line-by-line with Markdown bullet points or numbered lists. NEVER combine multiple items into a single paragraph.\n"
         "- If the user asks for team members, services, or FAQs, YOU MUST list each one clearly with bullet points.\n"
@@ -1037,6 +1225,13 @@ def answer_query(query, filepath="knowledge_base.json", lang_pref=None):
         detected_lang = detect_language_from_text(query)
         if detected_lang != "en":
             lang_pref = detected_lang
+
+    structured = structured_intent_answer(query, kb)
+    if structured:
+        lang = (lang_pref or "en").lower()
+        if lang not in ("en", "auto") and not contains_indic_scripts(structured):
+            structured = translate_to_target_lang(structured, lang)
+        return structured, detect_language_simple(structured)
             
     # 2. Try Groq API first if available
     if groq_api_key:
