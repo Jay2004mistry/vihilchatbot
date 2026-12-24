@@ -708,7 +708,8 @@ def fallback_qa(query, kb, lang_pref=None):
         # New AI/ML terms
         "ai", "ml", "llm", "rag", "langchain", "cloud", "automation", "generative", "intelligence",
         "copilot", "assistant", "infrastructure", "devops", "shopify", "typescript",
-        "linkedin", "instagram", "facebook", "social"
+        "linkedin", "instagram", "facebook", "social",
+        "company", "companies", "about", "tell", "who", "what", "information", "overview",
     }
     
     # Preprocess and expand the query to support multiple languages and synonyms
@@ -719,8 +720,20 @@ def fallback_qa(query, kb, lang_pref=None):
     expanded_tokens = clean_and_tokenize(expanded_query)
     
     # Check if the query has at least some relevance to Vihil/Infotech or contains core business keywords
+    company_intent_phrases = (
+        "this company",
+        "these company",
+        "your company",
+        "about company",
+        "about the company",
+        "about vihil",
+        "tell me about",
+        "who are you",
+        "what do you do",
+    )
     is_relevant_topic = (
-        any(w in core_business_keywords for w in expanded_tokens) 
+        any(w in core_business_keywords for w in expanded_tokens)
+        or any(p in query_clean for p in company_intent_phrases)
         or "vihil" in query_clean 
         or "infotech" in query_clean 
         or "વિહિલ" in query_clean 
@@ -973,8 +986,9 @@ def query_groq_api(query, kb, api_key, stream=False, lang_pref=None):
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     }
     
+    groq_model = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
     body = {
-        "model": "llama-3.1-8b-instant",
+        "model": groq_model,
         "messages": [
             {"role": "system", "content": system_instruction},
             {"role": "user", "content": prompt}
@@ -1026,23 +1040,54 @@ def answer_query(query, filepath="knowledge_base.json", lang_pref=None):
             
     # 2. Try Groq API first if available
     if groq_api_key:
-        try:
-            req, ctx = query_groq_api(query, kb, groq_api_key, stream=False, lang_pref=lang_pref)
-            with urllib.request.urlopen(req, timeout=15, context=ctx) as response:
-                res_data = json.loads(response.read().decode("utf-8"))
-                content_str = res_data["choices"][0]["message"]["content"].strip()
-                try:
-                    res_json = json.loads(content_str)
-                    ans = res_json.get("answer", "")
-                    lang_code = res_json.get("lang_code", "en")
-                    return ans, lang_code
-                except Exception:
-                    return content_str, detect_language_simple(content_str)
-        except Exception as e:
-            if "429" in str(e):
-                return "⚠️ **Groq API Rate Limit Reached**\nYou have sent too many requests and hit the free-tier limit for the Groq API. Please wait a moment for the rate limit to reset before trying again, or use a new Groq API key.", "en"
+        models_to_try = [
+            os.environ.get("GROQ_MODEL", "").strip(),
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "llama3-70b-8192",
+        ]
+        models_to_try = [m for m in models_to_try if m]
+        last_err = None
+        for model_name in models_to_try:
+            prev = os.environ.get("GROQ_MODEL")
+            os.environ["GROQ_MODEL"] = model_name
+            try:
+                req, ctx = query_groq_api(query, kb, groq_api_key, stream=False, lang_pref=lang_pref)
+                with urllib.request.urlopen(req, timeout=15, context=ctx) as response:
+                    res_data = json.loads(response.read().decode("utf-8"))
+                    content_str = res_data["choices"][0]["message"]["content"].strip()
+                    if prev:
+                        os.environ["GROQ_MODEL"] = prev
+                    elif "GROQ_MODEL" in os.environ:
+                        del os.environ["GROQ_MODEL"]
+                    try:
+                        res_json = json.loads(content_str)
+                        ans = res_json.get("answer", "")
+                        lang_code = res_json.get("lang_code", "en")
+                        return ans, lang_code
+                    except Exception:
+                        return content_str, detect_language_simple(content_str)
+            except Exception as e:
+                last_err = e
+                continue
+        if "GROQ_MODEL" in os.environ and not os.environ.get("GROQ_MODEL"):
+            del os.environ["GROQ_MODEL"]
+        e = last_err or Exception("Groq request failed")
+        err = str(e)
+        if "429" in err:
+            return "⚠️ **Groq API Rate Limit Reached**\nYou have sent too many requests and hit the free-tier limit for the Groq API. Please wait a moment for the rate limit to reset before trying again, or use a new Groq API key.", "en"
+        if "401" in err or "403" in err:
+            return (
+                "⚠️ **Groq API key invalid or expired.**\n"
+                "Add a new key in `vihilchatbot/.env` as `GROQ_API_KEY`, restart the chatbot server, "
+                "and on production set the same key on Render (or your host).",
+                "en",
+            )
+        if "404" in err:
+            print(f"Groq API Error (check GROQ_MODEL): {e}", file=sys.stderr)
+        else:
             print(f"Groq API Error: {e}", file=sys.stderr)
-            
+
     ans = fallback_qa(query, kb, lang_pref=lang_pref)
     if lang_pref and lang_pref.lower() not in ["en", "auto"]:
         if not contains_indic_scripts(ans):
